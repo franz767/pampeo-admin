@@ -1,65 +1,162 @@
-import Image from "next/image";
+import { createAdminClient } from '@/lib/supabase/server'
+import StatCard from '@/components/StatCard'
+import RecentTransactions from '@/components/RecentTransactions'
+import ComisionesChart from '@/components/ComisionesChart'
+import { Users, Trophy, Receipt, DollarSign, MapPin, Building2 } from 'lucide-react'
+import { Transaccion } from '@/types/database'
 
-export default function Home() {
+async function getDashboardData() {
+  const supabase = createAdminClient()
+
+  // Obtener conteos en paralelo
+  const [
+    { count: totalJugadores },
+    { count: totalDuenos },
+    { count: totalCanchas },
+    { count: canchasPendientes },
+    { count: totalPartidos },
+    { count: partidosActivos },
+    { data: transacciones },
+    { data: ultimasTransacciones },
+  ] = await Promise.all([
+    supabase.from('jugadores').select('*', { count: 'exact', head: true }),
+    supabase.from('duenos').select('*', { count: 'exact', head: true }),
+    supabase.from('canchas').select('*', { count: 'exact', head: true }),
+    supabase.from('canchas').select('*', { count: 'exact', head: true }).eq('aprobado', false),
+    supabase.from('partidos').select('*', { count: 'exact', head: true }),
+    supabase.from('partidos').select('*', { count: 'exact', head: true }).in('estado', ['abierto', 'lleno', 'en_curso']),
+    supabase.from('transacciones').select('*').eq('estado_pago', 'pagado'),
+    supabase.from('transacciones').select('*').order('created_at', { ascending: false }).limit(10),
+  ])
+
+  // Calcular total de comisiones
+  const totalComisiones = transacciones?.reduce((sum, tx) => sum + (tx.comision_plataforma || 0), 0) || 0
+  const totalTransacciones = transacciones?.length || 0
+
+  // Agrupar comisiones por mes para el gráfico
+  const comisionesPorMes: Record<string, { comisiones: number; partidos: number }> = {}
+
+  transacciones?.forEach((tx) => {
+    const fecha = new Date(tx.created_at)
+    const mesKey = `${fecha.getFullYear()}-${String(fecha.getMonth() + 1).padStart(2, '0')}`
+
+    if (!comisionesPorMes[mesKey]) {
+      comisionesPorMes[mesKey] = { comisiones: 0, partidos: 0 }
+    }
+    comisionesPorMes[mesKey].comisiones += tx.comision_plataforma || 0
+    comisionesPorMes[mesKey].partidos += 1
+  })
+
+  const chartData = Object.entries(comisionesPorMes)
+    .sort(([a], [b]) => a.localeCompare(b))
+    .slice(-12) // Últimos 12 meses
+    .map(([key]) => {
+      const [year, month] = key.split('-')
+      const fecha = new Date(parseInt(year), parseInt(month) - 1)
+      return {
+        mes: fecha.toLocaleDateString('es-PE', { month: 'short' }),
+        comisiones: comisionesPorMes[key].comisiones,
+        partidos: comisionesPorMes[key].partidos,
+      }
+    })
+
+  return {
+    totalJugadores: totalJugadores || 0,
+    totalDuenos: totalDuenos || 0,
+    totalCanchas: totalCanchas || 0,
+    canchasPendientes: canchasPendientes || 0,
+    totalPartidos: totalPartidos || 0,
+    partidosActivos: partidosActivos || 0,
+    totalComisiones,
+    totalTransacciones,
+    chartData,
+    ultimasTransacciones: (ultimasTransacciones as Transaccion[]) || [],
+  }
+}
+
+export default async function Dashboard() {
+  const data = await getDashboardData()
+
   return (
-    <div className="flex min-h-screen items-center justify-center bg-zinc-50 font-sans dark:bg-black">
-      <main className="flex min-h-screen w-full max-w-3xl flex-col items-center justify-between py-32 px-16 bg-white dark:bg-black sm:items-start">
-        <Image
-          className="dark:invert"
-          src="/next.svg"
-          alt="Next.js logo"
-          width={100}
-          height={20}
-          priority
+    <div className="space-y-8">
+      {/* Header */}
+      <div>
+        <h1 className="text-3xl font-bold text-gray-900">Dashboard</h1>
+        <p className="text-gray-500 mt-1">Resumen general de la plataforma Pampeo</p>
+      </div>
+
+      {/* Stats Grid */}
+      <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-6">
+        <StatCard
+          title="Total Comisiones"
+          value={`S/ ${data.totalComisiones.toFixed(2)}`}
+          subtitle={`${data.totalTransacciones} transacciones`}
+          icon={DollarSign}
+          color="emerald"
         />
-        <div className="flex flex-col items-center gap-6 text-center sm:items-start sm:text-left">
-          <h1 className="max-w-xs text-3xl font-semibold leading-10 tracking-tight text-black dark:text-zinc-50">
-            To get started, edit the page.tsx file.
-          </h1>
-          <p className="max-w-md text-lg leading-8 text-zinc-600 dark:text-zinc-400">
-            Looking for a starting point or more instructions? Head over to{" "}
+        <StatCard
+          title="Partidos Jugados"
+          value={data.totalPartidos}
+          subtitle={`${data.partidosActivos} activos ahora`}
+          icon={Trophy}
+          color="blue"
+        />
+        <StatCard
+          title="Jugadores"
+          value={data.totalJugadores}
+          icon={Users}
+          color="purple"
+        />
+        <StatCard
+          title="Dueños de Cancha"
+          value={data.totalDuenos}
+          icon={Building2}
+          color="amber"
+        />
+        <StatCard
+          title="Canchas Registradas"
+          value={data.totalCanchas}
+          subtitle={data.canchasPendientes > 0 ? `${data.canchasPendientes} pendientes de aprobar` : 'Todas aprobadas'}
+          icon={MapPin}
+          color={data.canchasPendientes > 0 ? 'red' : 'emerald'}
+        />
+        <StatCard
+          title="Transacciones"
+          value={data.totalTransacciones}
+          subtitle="Pagos completados"
+          icon={Receipt}
+          color="blue"
+        />
+      </div>
+
+      {/* Charts Section */}
+      <div className="grid grid-cols-1 xl:grid-cols-2 gap-6">
+        <ComisionesChart data={data.chartData} />
+        <RecentTransactions transactions={data.ultimasTransacciones} />
+      </div>
+
+      {/* Quick Actions */}
+      {data.canchasPendientes > 0 && (
+        <div className="bg-amber-50 border border-amber-200 rounded-xl p-6">
+          <div className="flex items-center gap-4">
+            <div className="bg-amber-100 p-3 rounded-lg">
+              <MapPin className="text-amber-600" size={24} />
+            </div>
+            <div className="flex-1">
+              <h3 className="font-semibold text-amber-900">Canchas pendientes de aprobación</h3>
+              <p className="text-amber-700 text-sm">
+                Hay {data.canchasPendientes} cancha(s) esperando tu aprobación para aparecer en la app.
+              </p>
+            </div>
             <a
-              href="https://vercel.com/templates?framework=next.js&utm_source=create-next-app&utm_medium=appdir-template-tw&utm_campaign=create-next-app"
-              className="font-medium text-zinc-950 dark:text-zinc-50"
+              href="/canchas?filter=pendientes"
+              className="bg-amber-600 hover:bg-amber-700 text-white px-4 py-2 rounded-lg font-medium transition-colors"
             >
-              Templates
-            </a>{" "}
-            or the{" "}
-            <a
-              href="https://nextjs.org/learn?utm_source=create-next-app&utm_medium=appdir-template-tw&utm_campaign=create-next-app"
-              className="font-medium text-zinc-950 dark:text-zinc-50"
-            >
-              Learning
-            </a>{" "}
-            center.
-          </p>
+              Revisar
+            </a>
+          </div>
         </div>
-        <div className="flex flex-col gap-4 text-base font-medium sm:flex-row">
-          <a
-            className="flex h-12 w-full items-center justify-center gap-2 rounded-full bg-foreground px-5 text-background transition-colors hover:bg-[#383838] dark:hover:bg-[#ccc] md:w-[158px]"
-            href="https://vercel.com/new?utm_source=create-next-app&utm_medium=appdir-template-tw&utm_campaign=create-next-app"
-            target="_blank"
-            rel="noopener noreferrer"
-          >
-            <Image
-              className="dark:invert"
-              src="/vercel.svg"
-              alt="Vercel logomark"
-              width={16}
-              height={16}
-            />
-            Deploy Now
-          </a>
-          <a
-            className="flex h-12 w-full items-center justify-center rounded-full border border-solid border-black/[.08] px-5 transition-colors hover:border-transparent hover:bg-black/[.04] dark:border-white/[.145] dark:hover:bg-[#1a1a1a] md:w-[158px]"
-            href="https://nextjs.org/docs?utm_source=create-next-app&utm_medium=appdir-template-tw&utm_campaign=create-next-app"
-            target="_blank"
-            rel="noopener noreferrer"
-          >
-            Documentation
-          </a>
-        </div>
-      </main>
+      )}
     </div>
-  );
+  )
 }
